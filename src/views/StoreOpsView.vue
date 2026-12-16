@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import { ShoppingBag, RefreshCw } from '@lucide/vue';
 import { ApiError, adminApi } from '@/lib/api';
 import { formatKoboToNgn, newIdempotencyKey } from '@/lib/formatters';
+import { useStaffAuthStore } from '@/stores/staffAuth';
 
 interface StoreConfig {
   enabled: boolean;
@@ -10,6 +11,22 @@ interface StoreConfig {
   min_kyc_tier: number;
   payment_ttl_minutes: number;
   max_order_kobo: number;
+}
+
+interface StoreProductRow {
+  id: number;
+  code: string;
+  provider_code: string;
+  provider_product_code: string;
+  category: 'airtime' | 'data' | 'gift_card' | 'digital';
+  name: string;
+  denomination_type: 'fixed' | 'range';
+  min_amount_kobo: number;
+  max_amount_kobo: number;
+  fixed_amount_kobo: number | null;
+  accepts_very: boolean;
+  accepts_ngn: boolean;
+  is_active: boolean;
 }
 
 interface StoreOrderRow {
@@ -23,6 +40,7 @@ interface StoreOrderRow {
   product?: { name: string } | null;
 }
 
+const auth = useStaffAuthStore();
 const loading = ref(true);
 const busy = ref(false);
 const errorMsg = ref('');
@@ -35,6 +53,7 @@ const floatKobo = ref('5000000');
 const floatReason = ref('');
 const reconcileResult = ref<Record<string, unknown> | null>(null);
 
+const products = ref<StoreProductRow[]>([]);
 const prodCode = ref('');
 const prodProvider = ref<'sandbox' | 'vtpass' | 'reloadly'>('sandbox');
 const prodProviderCode = ref('');
@@ -44,22 +63,53 @@ const prodMinKobo = ref(10000);
 const prodMaxKobo = ref(5000000);
 
 const orders = ref<StoreOrderRow[]>([]);
+const ordersPage = ref(1);
+const ordersLastPage = ref(1);
+const orderStatusFilter = ref('');
 const refundReason = ref<Record<number, string>>({});
+
+const canViewConfig = computed(() => auth.hasRole(['finance_operator', 'risk_officer', 'admin', 'super_admin']));
+const canEditConfig = computed(() => auth.hasRole(['admin', 'super_admin']));
+const canAdjustFloat = computed(() => auth.hasRole(['finance_operator', 'admin', 'super_admin']));
+const canRequery = computed(() => auth.hasRole(['support_agent', 'finance_operator', 'admin', 'super_admin']));
+const canRefund = computed(() => auth.hasRole(['finance_operator', 'dispute_officer', 'admin', 'super_admin']));
+
+async function loadOrders(): Promise<void> {
+  const params = new URLSearchParams({ page: String(ordersPage.value) });
+  if (orderStatusFilter.value) params.set('status', orderStatusFilter.value);
+  const ordRes = await adminApi<{ data: StoreOrderRow[]; current_page: number; last_page: number }>(
+    `/admin/store/orders?${params.toString()}`,
+  );
+  orders.value = ordRes.data ?? [];
+  ordersPage.value = ordRes.current_page ?? 1;
+  ordersLastPage.value = ordRes.last_page ?? 1;
+}
 
 async function loadAll(): Promise<void> {
   errorMsg.value = '';
   try {
-    const [cfgRes, ordRes] = await Promise.all([
-      adminApi<{ config: StoreConfig }>('/admin/store/config'),
-      adminApi<{ data: StoreOrderRow[] }>('/admin/store/orders').catch(() => ({ data: [] as StoreOrderRow[] })),
+    const [cfgRes, prodRes] = await Promise.all([
+      canViewConfig.value ? adminApi<{ config: StoreConfig }>('/admin/store/config') : Promise.resolve(null),
+      adminApi<{ products: StoreProductRow[] }>('/admin/store/products').catch(() => ({ products: [] as StoreProductRow[] })),
+      loadOrders(),
     ]);
-    config.value = cfgRes.config;
-    orders.value = ordRes.data ?? [];
+    if (cfgRes) config.value = cfgRes.config;
+    products.value = prodRes.products ?? [];
   } catch (err) {
     errorMsg.value = err instanceof ApiError ? err.firstDetail() : 'Unable to load store operations.';
   } finally {
     loading.value = false;
   }
+}
+
+function editProduct(p: StoreProductRow): void {
+  prodCode.value = p.code;
+  prodProvider.value = (['vtpass', 'reloadly', 'sandbox'].includes(p.provider_code) ? p.provider_code : 'sandbox') as 'vtpass' | 'reloadly' | 'sandbox';
+  prodProviderCode.value = p.provider_product_code;
+  prodCategory.value = p.category;
+  prodName.value = p.name;
+  prodMinKobo.value = p.min_amount_kobo;
+  prodMaxKobo.value = p.max_amount_kobo;
 }
 
 async function saveConfig(): Promise<void> {
@@ -70,7 +120,14 @@ async function saveConfig(): Promise<void> {
   try {
     const res = await adminApi<{ config: StoreConfig }>('/admin/store/config', {
       method: 'PATCH',
-      body: { ...config.value, reason: configReason.value.trim() },
+      body: {
+        enabled: config.value.enabled,
+        fee_bps: config.value.fee_bps,
+        min_kyc_tier: config.value.min_kyc_tier,
+        payment_ttl_minutes: config.value.payment_ttl_minutes,
+        max_order_kobo: config.value.max_order_kobo,
+        reason: configReason.value.trim(),
+      },
     });
     config.value = res.config;
     configReason.value = '';
@@ -130,6 +187,7 @@ async function upsertProduct(): Promise<void> {
     prodName.value = '';
     prodProviderCode.value = '';
     successMsg.value = 'Store product saved.';
+    await loadAll();
   } catch (err) {
     errorMsg.value = err instanceof ApiError ? err.firstDetail() : 'Product save failed.';
   } finally {
@@ -143,7 +201,7 @@ async function requeryOrder(id: number): Promise<void> {
   try {
     await adminApi(`/admin/store/orders/${id}/requery`, { method: 'POST' });
     successMsg.value = `Order #${id} queried against provider.`;
-    await loadAll();
+    await loadOrders();
   } catch (err) {
     errorMsg.value = err instanceof ApiError ? err.firstDetail() : 'Requery failed.';
   } finally {
@@ -161,7 +219,7 @@ async function refundOrder(id: number): Promise<void> {
       body: { reason: (refundReason.value[id] || '').trim() },
     });
     successMsg.value = `Order #${id} refunded.`;
-    await loadAll();
+    await loadOrders();
   } catch (err) {
     errorMsg.value = err instanceof ApiError ? err.firstDetail() : 'Refund failed.';
   } finally {
@@ -194,7 +252,7 @@ onMounted(loadAll);
       <h1 class="section-title" style="display: flex; align-items: center; gap: 0.45rem;">
         <ShoppingBag :size="19" color="#34d399" /> VERY Store Operations
       </h1>
-      <button type="button" class="btn btn-primary btn-sm" :disabled="busy" @click="reconcileStore">
+      <button v-if="canAdjustFloat" type="button" class="btn btn-primary btn-sm" :disabled="busy" @click="reconcileStore">
         <RefreshCw :size="14" /> Reconcile Float
       </button>
     </div>
@@ -207,33 +265,42 @@ onMounted(loadAll);
     </div>
 
     <template v-else>
-      <div class="grid-2">
+      <div v-if="canViewConfig || canAdjustFloat" class="grid-2">
         <section v-if="config" class="glass-card stack">
           <h2 class="section-title">Store Settings</h2>
           <form class="stack" @submit.prevent="saveConfig">
             <label class="small muted" style="display: flex; align-items: center; gap: 0.5rem;">
-              <input v-model="config.enabled" type="checkbox" />
+              <input v-model="config.enabled" type="checkbox" :disabled="!canEditConfig" />
               <span>Enable VERY Store Checkout</span>
             </label>
             <div class="grid-2">
               <div class="field">
                 <label>Fee (bps)</label>
-                <input v-model.number="config.fee_bps" type="number" class="input mono" required />
+                <input v-model.number="config.fee_bps" type="number" class="input mono" :disabled="!canEditConfig" required />
               </div>
               <div class="field">
                 <label>Min KYC Tier</label>
-                <input v-model.number="config.min_kyc_tier" type="number" class="input mono" required />
+                <input v-model.number="config.min_kyc_tier" type="number" class="input mono" :disabled="!canEditConfig" required />
               </div>
             </div>
-            <div class="field">
-              <label>Audit Reason (min 5 chars)</label>
-              <input v-model="configReason" class="input" required minlength="5" />
+            <div class="grid-2">
+              <div class="field">
+                <label>Payment TTL (min)</label>
+                <input v-model.number="config.payment_ttl_minutes" type="number" class="input mono" :disabled="!canEditConfig" required />
+              </div>
+              <div class="field">
+                <label>Max Order (kobo)</label>
+                <input v-model.number="config.max_order_kobo" type="number" class="input mono" :disabled="!canEditConfig" required />
+              </div>
             </div>
-            <button type="submit" class="btn btn-primary btn-sm" :disabled="busy">Save Store Config</button>
+            <template v-if="canEditConfig">
+              <input v-model="configReason" class="input" placeholder="Audit reason (min 5 chars)" required minlength="5" />
+              <button type="submit" class="btn btn-primary btn-sm" :disabled="busy">Save Store Config</button>
+            </template>
           </form>
         </section>
 
-        <section class="glass-card stack">
+        <section v-if="canAdjustFloat" class="glass-card stack">
           <h2 class="section-title">Adjust VAS Provider Float (kobo)</h2>
           <form class="stack" @submit.prevent="adjustFloat">
             <div class="grid-2">
@@ -243,15 +310,27 @@ onMounted(loadAll);
               </select>
               <input v-model="floatKobo" class="input mono" required />
             </div>
+            <div class="small muted">Equivalent: {{ formatKoboToNgn(floatKobo) }}</div>
             <input v-model="floatReason" class="input" placeholder="Audit reason (min 5 chars)" required minlength="5" />
             <button type="submit" class="btn btn-secondary btn-sm" :disabled="busy">Apply Float Adjustment</button>
           </form>
         </section>
       </div>
 
-      <section class="glass-card stack">
-        <h2 class="section-title">Upsert Store Product</h2>
-        <form class="grid-3" @submit.prevent="upsertProduct">
+      <section v-if="canEditConfig || products.length > 0" class="glass-card stack">
+        <h2 class="section-title">Store Products ({{ products.length }})</h2>
+        <div v-if="products.length > 0" class="grid-3 small">
+          <div v-for="p in products" :key="p.id" class="row-card stack" style="gap: 0.35rem;">
+            <div class="row-between">
+              <strong>{{ p.name }}</strong>
+              <span class="pill" :class="p.is_active ? 'pill-emerald' : 'pill-rose'">{{ p.category }}</span>
+            </div>
+            <div class="mono muted">{{ p.code }} ({{ p.provider_code }})</div>
+            <div class="muted">{{ formatKoboToNgn(p.min_amount_kobo) }} – {{ formatKoboToNgn(p.max_amount_kobo) }}</div>
+            <button v-if="canEditConfig" type="button" class="btn btn-secondary btn-sm" @click="editProduct(p)">Edit</button>
+          </div>
+        </div>
+        <form v-if="canEditConfig" class="grid-3" @submit.prevent="upsertProduct">
           <input v-model="prodCode" class="input mono" placeholder="Code (e.g. mtn-airtime-ng)" required />
           <input v-model="prodName" class="input" placeholder="Display name" required />
           <input v-model="prodProviderCode" class="input mono" placeholder="Provider SKU" required />
@@ -266,22 +345,41 @@ onMounted(loadAll);
             <option value="gift_card">gift_card</option>
             <option value="digital">digital</option>
           </select>
-          <button type="submit" class="btn btn-secondary btn-sm" :disabled="busy">Save Product</button>
+          <button type="submit" class="btn btn-primary btn-sm" :disabled="busy">Save Product</button>
         </form>
       </section>
 
       <section class="glass-card stack">
-        <h2 class="section-title">Recent Store Orders ({{ orders.length }})</h2>
+        <div class="row-between">
+          <h2 class="section-title">Store Orders ({{ orders.length }})</h2>
+          <select v-model="orderStatusFilter" class="select" style="max-width: 210px;" @change="ordersPage = 1; loadOrders()">
+            <option value="">All statuses</option>
+            <option value="payment_pending">payment_pending</option>
+            <option value="processing">processing</option>
+            <option value="fulfilled">fulfilled</option>
+            <option value="failed">failed</option>
+            <option value="refunded">refunded</option>
+          </select>
+        </div>
         <div v-if="orders.length === 0" class="small muted">No store orders recorded.</div>
         <div v-for="o in orders" :key="o.id" class="row-card stack" style="gap: 0.45rem;">
           <div class="row-between">
             <span class="mono">{{ o.reference }} • {{ o.product?.name ?? o.category }} • {{ formatKoboToNgn(o.total_ngn_kobo) }}</span>
             <span class="pill pill-cyan">{{ o.status }}</span>
           </div>
-          <div style="display: flex; gap: 0.45rem; flex-wrap: wrap;">
-            <button type="button" class="btn btn-secondary btn-sm" :disabled="busy" @click="requeryOrder(o.id)">Requery</button>
-            <input v-model="refundReason[o.id]" class="input" placeholder="Refund reason (min 5 chars)" style="flex: 1 1 180px;" />
-            <button type="button" class="btn btn-danger btn-sm" :disabled="busy" @click="refundOrder(o.id)">Refund</button>
+          <div v-if="canRequery || canRefund" style="display: flex; gap: 0.45rem; flex-wrap: wrap;">
+            <button v-if="canRequery" type="button" class="btn btn-secondary btn-sm" :disabled="busy" @click="requeryOrder(o.id)">Requery</button>
+            <template v-if="canRefund">
+              <input v-model="refundReason[o.id]" class="input" placeholder="Refund reason (min 5 chars)" style="flex: 1 1 180px;" />
+              <button type="button" class="btn btn-danger btn-sm" :disabled="busy" @click="refundOrder(o.id)">Refund</button>
+            </template>
+          </div>
+        </div>
+        <div v-if="ordersLastPage > 1" class="row-between small muted">
+          <span>Page {{ ordersPage }} of {{ ordersLastPage }}</span>
+          <div style="display: flex; gap: 0.4rem;">
+            <button type="button" class="btn btn-secondary btn-sm" :disabled="ordersPage <= 1" @click="ordersPage--; loadOrders()">Prev</button>
+            <button type="button" class="btn btn-secondary btn-sm" :disabled="ordersPage >= ordersLastPage" @click="ordersPage++; loadOrders()">Next</button>
           </div>
         </div>
       </section>

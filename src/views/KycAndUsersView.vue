@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import { ShieldCheck, Users, AlertCircle } from '@lucide/vue';
 import { ApiError, adminApi } from '@/lib/api';
 import { formatIsoDate } from '@/lib/formatters';
+import { useStaffAuthStore } from '@/stores/staffAuth';
 
 interface CustomerRow {
   id: number;
@@ -39,6 +40,14 @@ interface RiskAlertRow {
   created_at: string;
 }
 
+interface Paginated<T> {
+  data: T[];
+  current_page: number;
+  last_page: number;
+  total: number;
+}
+
+const auth = useStaffAuthStore();
 const tab = ref<'kyc' | 'users' | 'alerts'>('kyc');
 const loading = ref(true);
 const busy = ref(false);
@@ -47,31 +56,72 @@ const successMsg = ref('');
 
 const kycStatusFilter = ref<'pending' | 'all'>('pending');
 const kycCases = ref<KycCaseRow[]>([]);
+const kycPage = ref(1);
+const kycLastPage = ref(1);
+const kycTotal = ref(0);
 const kycNotes = ref<Record<number, string>>({});
 
 const userSearch = ref('');
+const userStatusFilter = ref('');
 const users = ref<CustomerRow[]>([]);
+const usersPage = ref(1);
+const usersLastPage = ref(1);
+const usersTotal = ref(0);
 const userNextStatus = ref<Record<number, string>>({});
 const userReason = ref<Record<number, string>>({});
 
+const alertStatusFilter = ref<'open' | ''>('open');
 const alerts = ref<RiskAlertRow[]>([]);
+const alertsPage = ref(1);
+const alertsLastPage = ref(1);
+const alertsTotal = ref(0);
+const alertNotes = ref<Record<number, string>>({});
+
+const canAccessCompliance = computed(() => auth.hasRole(['compliance_officer', 'risk_officer', 'admin', 'super_admin']));
+const canReviewKyc = computed(() => auth.hasRole(['compliance_officer', 'admin', 'super_admin']));
+const canEditUserStatus = computed(() => auth.hasRole(['compliance_officer', 'risk_officer', 'admin', 'super_admin']));
+const canResolveAlert = computed(() => auth.hasRole(['compliance_officer', 'risk_officer', 'admin', 'super_admin']));
+
+async function loadKyc(): Promise<void> {
+  if (!canAccessCompliance.value) return;
+  const params = new URLSearchParams({ page: String(kycPage.value) });
+  if (kycStatusFilter.value === 'pending') params.set('status', 'pending');
+  const kRes = await adminApi<Paginated<KycCaseRow>>(`/admin/kyc/cases?${params.toString()}`);
+  kycCases.value = kRes.data ?? [];
+  kycPage.value = kRes.current_page ?? 1;
+  kycLastPage.value = kRes.last_page ?? 1;
+  kycTotal.value = kRes.total ?? kycCases.value.length;
+}
+
+async function loadUsers(): Promise<void> {
+  const params = new URLSearchParams({ page: String(usersPage.value) });
+  if (userSearch.value.trim()) params.set('q', userSearch.value.trim());
+  if (userStatusFilter.value) params.set('status', userStatusFilter.value);
+  const uRes = await adminApi<Paginated<CustomerRow>>(`/admin/users?${params.toString()}`);
+  users.value = uRes.data ?? [];
+  usersPage.value = uRes.current_page ?? 1;
+  usersLastPage.value = uRes.last_page ?? 1;
+  usersTotal.value = uRes.total ?? users.value.length;
+  for (const u of users.value) {
+    if (!userNextStatus.value[u.id]) userNextStatus.value[u.id] = u.status;
+  }
+}
+
+async function loadAlerts(): Promise<void> {
+  if (!canAccessCompliance.value) return;
+  const params = new URLSearchParams({ page: String(alertsPage.value) });
+  if (alertStatusFilter.value) params.set('status', alertStatusFilter.value);
+  const aRes = await adminApi<Paginated<RiskAlertRow>>(`/admin/risk/alerts?${params.toString()}`);
+  alerts.value = aRes.data ?? [];
+  alertsPage.value = aRes.current_page ?? 1;
+  alertsLastPage.value = aRes.last_page ?? 1;
+  alertsTotal.value = aRes.total ?? alerts.value.length;
+}
 
 async function loadAll(): Promise<void> {
   errorMsg.value = '';
   try {
-    const kycQuery = kycStatusFilter.value === 'pending' ? '?status=pending' : '';
-    const uQuery = userSearch.value.trim() ? `?q=${encodeURIComponent(userSearch.value.trim())}` : '';
-    const [kRes, uRes, aRes] = await Promise.all([
-      adminApi<{ data: KycCaseRow[] }>(`/admin/kyc/cases${kycQuery}`),
-      adminApi<{ data: CustomerRow[] }>(`/admin/users${uQuery}`),
-      adminApi<{ data: RiskAlertRow[] }>('/admin/risk/alerts'),
-    ]);
-    kycCases.value = kRes.data ?? [];
-    users.value = uRes.data ?? [];
-    for (const u of users.value) {
-      if (!userNextStatus.value[u.id]) userNextStatus.value[u.id] = u.status;
-    }
-    alerts.value = aRes.data ?? [];
+    await Promise.all([loadKyc(), loadUsers(), loadAlerts()]);
   } catch (err) {
     errorMsg.value = err instanceof ApiError ? err.firstDetail() : 'Unable to load compliance records.';
   } finally {
@@ -92,7 +142,7 @@ async function reviewKyc(caseId: number, decision: 'approved' | 'rejected'): Pro
       },
     });
     successMsg.value = `KYC case #${caseId} marked ${decision}.`;
-    await loadAll();
+    await loadKyc();
   } catch (err) {
     errorMsg.value = err instanceof ApiError ? err.firstDetail() : 'KYC review failed.';
   } finally {
@@ -114,7 +164,7 @@ async function updateUserStatus(userId: number): Promise<void> {
     });
     userReason.value[userId] = '';
     successMsg.value = `Customer #${userId} status updated.`;
-    await loadAll();
+    await loadUsers();
   } catch (err) {
     errorMsg.value = err instanceof ApiError ? err.firstDetail() : 'User status update failed.';
   } finally {
@@ -122,7 +172,29 @@ async function updateUserStatus(userId: number): Promise<void> {
   }
 }
 
-onMounted(loadAll);
+async function resolveAlert(alertId: number): Promise<void> {
+  errorMsg.value = '';
+  successMsg.value = '';
+  busy.value = true;
+  try {
+    await adminApi(`/admin/risk/alerts/${alertId}/resolve`, {
+      method: 'POST',
+      body: { notes: (alertNotes.value[alertId] || '').trim() },
+    });
+    alertNotes.value[alertId] = '';
+    successMsg.value = `Risk alert #${alertId} resolved.`;
+    await loadAlerts();
+  } catch (err) {
+    errorMsg.value = err instanceof ApiError ? err.firstDetail() : 'Unable to resolve risk alert.';
+  } finally {
+    busy.value = false;
+  }
+}
+
+onMounted(async () => {
+  if (!canAccessCompliance.value) tab.value = 'users';
+  await loadAll();
+});
 </script>
 
 <template>
@@ -136,9 +208,15 @@ onMounted(loadAll);
         <p class="small muted" style="margin: 0;">Compliance verification decisions and customer account controls.</p>
       </div>
       <div class="tabs">
-        <button type="button" class="tab-btn" :class="{ active: tab === 'kyc' }" @click="tab = 'kyc'">KYC Queue</button>
-        <button type="button" class="tab-btn" :class="{ active: tab === 'users' }" @click="tab = 'users'">Customers</button>
-        <button type="button" class="tab-btn" :class="{ active: tab === 'alerts' }" @click="tab = 'alerts'">Risk Alerts</button>
+        <button v-if="canAccessCompliance" type="button" class="tab-btn" :class="{ active: tab === 'kyc' }" @click="tab = 'kyc'">
+          KYC ({{ kycTotal }})
+        </button>
+        <button type="button" class="tab-btn" :class="{ active: tab === 'users' }" @click="tab = 'users'">
+          Customers ({{ usersTotal }})
+        </button>
+        <button v-if="canAccessCompliance" type="button" class="tab-btn" :class="{ active: tab === 'alerts' }" @click="tab = 'alerts'">
+          Alerts ({{ alertsTotal }})
+        </button>
       </div>
     </div>
 
@@ -154,8 +232,22 @@ onMounted(loadAll);
           <ShieldCheck :size="18" color="#34d399" /> KYC Verification Cases
         </h2>
         <div class="tabs">
-          <button type="button" class="tab-btn" :class="{ active: kycStatusFilter === 'pending' }" @click="kycStatusFilter = 'pending'; loadAll()">Pending</button>
-          <button type="button" class="tab-btn" :class="{ active: kycStatusFilter === 'all' }" @click="kycStatusFilter = 'all'; loadAll()">All</button>
+          <button
+            type="button"
+            class="tab-btn"
+            :class="{ active: kycStatusFilter === 'pending' }"
+            @click="kycStatusFilter = 'pending'; kycPage = 1; loadKyc()"
+          >
+            Pending
+          </button>
+          <button
+            type="button"
+            class="tab-btn"
+            :class="{ active: kycStatusFilter === 'all' }"
+            @click="kycStatusFilter = 'all'; kycPage = 1; loadKyc()"
+          >
+            All
+          </button>
         </div>
       </div>
 
@@ -172,12 +264,20 @@ onMounted(loadAll);
             {{ c.status }}
           </span>
         </div>
-        <div v-if="c.status === 'pending'" style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
+        <div v-if="c.status === 'pending' && canReviewKyc" style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
           <input v-model="kycNotes[c.id]" class="input" placeholder="Review note (min 3 chars)" style="flex: 1 1 200px;" />
           <button type="button" class="btn btn-primary btn-sm" :disabled="busy" @click="reviewKyc(c.id, 'approved')">Approve</button>
           <button type="button" class="btn btn-danger btn-sm" :disabled="busy" @click="reviewKyc(c.id, 'rejected')">Reject</button>
         </div>
         <div v-else-if="c.review_notes" class="small muted">Notes: {{ c.review_notes }}</div>
+      </div>
+
+      <div v-if="kycLastPage > 1" class="row-between small muted">
+        <span>Page {{ kycPage }} of {{ kycLastPage }}</span>
+        <div style="display: flex; gap: 0.4rem;">
+          <button type="button" class="btn btn-secondary btn-sm" :disabled="kycPage <= 1" @click="kycPage--; loadKyc()">Prev</button>
+          <button type="button" class="btn btn-secondary btn-sm" :disabled="kycPage >= kycLastPage" @click="kycPage++; loadKyc()">Next</button>
+        </div>
       </div>
     </section>
 
@@ -187,8 +287,16 @@ onMounted(loadAll);
         <h2 class="section-title" style="display: flex; align-items: center; gap: 0.45rem;">
           <Users :size="18" color="#22d3ee" /> Customer Directory
         </h2>
-        <form style="display: flex; gap: 0.4rem; flex-wrap: wrap; width: 100%; max-width: 340px;" @submit.prevent="loadAll">
-          <input v-model="userSearch" class="input" placeholder="Search phone or email..." style="flex: 1 1 180px; min-width: 0;" />
+        <form style="display: flex; gap: 0.4rem; flex-wrap: wrap; width: 100%; max-width: 460px;" @submit.prevent="usersPage = 1; loadUsers()">
+          <input v-model="userSearch" class="input" placeholder="Search name, phone or email..." style="flex: 2 1 180px; min-width: 0;" />
+          <select v-model="userStatusFilter" class="select" style="flex: 1 1 130px; min-width: 0;" @change="usersPage = 1; loadUsers()">
+            <option value="">All statuses</option>
+            <option value="active">active</option>
+            <option value="pending_verification">pending_verification</option>
+            <option value="restricted">restricted</option>
+            <option value="suspended">suspended</option>
+            <option value="closed">closed</option>
+          </select>
           <button type="submit" class="btn btn-secondary btn-sm">Search</button>
         </form>
       </div>
@@ -201,7 +309,7 @@ onMounted(loadAll);
           </div>
           <span class="pill" :class="u.status === 'active' ? 'pill-emerald' : 'pill-rose'">{{ u.status }}</span>
         </div>
-        <div style="display: flex; gap: 0.45rem; flex-wrap: wrap;">
+        <div v-if="canEditUserStatus" style="display: flex; gap: 0.45rem; flex-wrap: wrap;">
           <select v-model="userNextStatus[u.id]" class="select" style="flex: 1 1 150px;">
             <option value="active">active</option>
             <option value="pending_verification">pending_verification</option>
@@ -213,37 +321,68 @@ onMounted(loadAll);
           <button type="button" class="btn btn-secondary btn-sm" :disabled="busy" @click="updateUserStatus(u.id)">Update Status</button>
         </div>
       </div>
+
+      <div v-if="usersLastPage > 1" class="row-between small muted">
+        <span>Page {{ usersPage }} of {{ usersLastPage }}</span>
+        <div style="display: flex; gap: 0.4rem;">
+          <button type="button" class="btn btn-secondary btn-sm" :disabled="usersPage <= 1" @click="usersPage--; loadUsers()">Prev</button>
+          <button type="button" class="btn btn-secondary btn-sm" :disabled="usersPage >= usersLastPage" @click="usersPage++; loadUsers()">Next</button>
+        </div>
+      </div>
     </section>
 
     <!-- Risk Alerts -->
     <section v-else class="glass-card stack">
-      <h2 class="section-title" style="display: flex; align-items: center; gap: 0.45rem;">
-        <AlertCircle :size="18" color="#fbbf24" /> Risk &amp; AML Alerts
-      </h2>
-      <div v-if="alerts.length === 0" class="small muted">No risk alerts recorded.</div>
-      <div class="table-wrap" v-else>
-        <table>
-          <thead>
-            <tr>
-              <th>ID</th>
-              <th>Type</th>
-              <th>Severity</th>
-              <th>User</th>
-              <th>Status</th>
-              <th>Created</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="a in alerts" :key="a.id">
-              <td class="mono">#{{ a.id }}</td>
-              <td class="mono small">{{ a.alert_type }}</td>
-              <td><span class="pill" :class="a.severity === 'high' ? 'pill-rose' : 'pill-amber'">{{ a.severity }}</span></td>
-              <td class="mono">{{ a.user_id ?? '—' }}</td>
-              <td>{{ a.status }}</td>
-              <td class="small muted">{{ formatIsoDate(a.created_at) }}</td>
-            </tr>
-          </tbody>
-        </table>
+      <div class="row-between">
+        <h2 class="section-title" style="display: flex; align-items: center; gap: 0.45rem;">
+          <AlertCircle :size="18" color="#fbbf24" /> Risk &amp; AML Alerts
+        </h2>
+        <div class="tabs">
+          <button
+            type="button"
+            class="tab-btn"
+            :class="{ active: alertStatusFilter === 'open' }"
+            @click="alertStatusFilter = 'open'; alertsPage = 1; loadAlerts()"
+          >
+            Open
+          </button>
+          <button
+            type="button"
+            class="tab-btn"
+            :class="{ active: alertStatusFilter === '' }"
+            @click="alertStatusFilter = ''; alertsPage = 1; loadAlerts()"
+          >
+            All
+          </button>
+        </div>
+      </div>
+
+      <div v-if="alerts.length === 0" class="small muted">No risk alerts match this filter.</div>
+      <div v-else class="stack" style="gap: 0.55rem;">
+        <div v-for="a in alerts" :key="a.id" class="row-card stack" style="gap: 0.45rem;">
+          <div class="row-between">
+            <div>
+              <span class="mono" style="font-weight: 600;">#{{ a.id }} {{ a.alert_type }}</span>
+              <span class="small muted"> • User #{{ a.user_id ?? '—' }} • {{ formatIsoDate(a.created_at) }}</span>
+            </div>
+            <div style="display: flex; gap: 0.35rem;">
+              <span class="pill" :class="a.severity === 'high' ? 'pill-rose' : 'pill-amber'">{{ a.severity }}</span>
+              <span class="pill" :class="a.status === 'resolved' ? 'pill-emerald' : 'pill-cyan'">{{ a.status }}</span>
+            </div>
+          </div>
+          <div v-if="a.status !== 'resolved' && canResolveAlert" style="display: flex; gap: 0.45rem; flex-wrap: wrap;">
+            <input v-model="alertNotes[a.id]" class="input" placeholder="Resolution note (min 5 chars)" style="flex: 1 1 220px;" />
+            <button type="button" class="btn btn-primary btn-sm" :disabled="busy" @click="resolveAlert(a.id)">Resolve Alert</button>
+          </div>
+        </div>
+      </div>
+
+      <div v-if="alertsLastPage > 1" class="row-between small muted">
+        <span>Page {{ alertsPage }} of {{ alertsLastPage }}</span>
+        <div style="display: flex; gap: 0.4rem;">
+          <button type="button" class="btn btn-secondary btn-sm" :disabled="alertsPage <= 1" @click="alertsPage--; loadAlerts()">Prev</button>
+          <button type="button" class="btn btn-secondary btn-sm" :disabled="alertsPage >= alertsLastPage" @click="alertsPage++; loadAlerts()">Next</button>
+        </div>
       </div>
     </section>
   </div>
