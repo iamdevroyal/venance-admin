@@ -8,6 +8,7 @@ import SwapsAndMarketView from '@/views/SwapsAndMarketView.vue';
 import StoreOpsView from '@/views/StoreOpsView.vue';
 import LendingOpsView from '@/views/LendingOpsView.vue';
 import AuditLogsView from '@/views/AuditLogsView.vue';
+import SettingsView from '@/views/SettingsView.vue';
 
 const router = createRouter({
   history: createWebHistory(),
@@ -66,6 +67,15 @@ const router = createRouter({
       meta: {
         requiresAuth: true,
         roles: ['compliance_officer', 'risk_officer', 'admin', 'super_admin'] as StaffRole[],
+      },
+    },
+    {
+      path: '/settings',
+      name: 'settings',
+      component: SettingsView,
+      meta: {
+        requiresAuth: true,
+        roles: ['finance_operator', 'risk_officer', 'compliance_officer', 'admin', 'super_admin'] as StaffRole[],
       },
     },
   ],

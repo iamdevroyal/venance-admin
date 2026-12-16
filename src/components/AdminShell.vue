@@ -8,6 +8,7 @@ import {
   Landmark,
   LogOut,
   Scale,
+  Settings,
   ShieldCheck,
   ShoppingBag,
   Users,
@@ -71,6 +72,13 @@ const navItems = computed(() => {
       icon: ClipboardList,
       roles: ['compliance_officer', 'risk_officer', 'admin', 'super_admin'],
     },
+    {
+      to: '/settings',
+      label: 'Settings',
+      shortLabel: 'Settings',
+      icon: Settings,
+      roles: ['finance_operator', 'risk_officer', 'compliance_officer', 'admin', 'super_admin'],
+    },
   ];
   return all.filter((item) => !item.roles || auth.hasRole(item.roles));
 });
@@ -90,7 +98,18 @@ async function handleLogout(): Promise<void> {
     <header class="top-header-wrap">
       <div class="top-header">
         <RouterLink to="/" class="brand">
-          <span class="brand-badge">V</span>
+          <svg class="brand-mark" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+            <rect width="64" height="64" rx="16" fill="#0B131B" />
+            <rect x="2" y="2" width="60" height="60" rx="14" stroke="#1E3448" stroke-width="2" />
+            <path
+              d="M18 19L32 47L46 19"
+              stroke="#10B981"
+              stroke-width="5.5"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+            <circle cx="32" cy="19" r="3.5" fill="#F59E0B" />
+          </svg>
           <div>
             <span class="brand-name">Venance Ops</span>
             <span class="brand-sub">Admin Console</span>
@@ -141,7 +160,7 @@ async function handleLogout(): Promise<void> {
 
     <nav class="mobile-dock" aria-label="Mobile navigation">
       <RouterLink
-        v-for="item in navItems.slice(0, 6)"
+        v-for="item in navItems"
         :key="item.to"
         :to="item.to"
         class="dock-link"
@@ -200,16 +219,14 @@ async function handleLogout(): Promise<void> {
   gap: 0.65rem;
 }
 
-.brand-badge {
+.brand-mark {
   width: 34px;
   height: 34px;
-  border-radius: 10px;
-  background: linear-gradient(135deg, #10b981, #22d3ee);
-  color: #03150e;
-  font-weight: 800;
-  display: grid;
-  place-items: center;
-  font-size: 1.05rem;
+  transition: transform 0.25s var(--ease-spring);
+}
+
+.brand:hover .brand-mark {
+  transform: scale(1.06) rotate(-3deg);
 }
 
 .brand-name {
@@ -315,9 +332,10 @@ async function handleLogout(): Promise<void> {
     right: 0.6rem;
     bottom: 0.6rem;
     z-index: 50;
-    display: grid;
-    grid-template-columns: repeat(6, minmax(0, 1fr));
-    gap: 0.2rem;
+    display: flex;
+    overflow-x: auto;
+    scrollbar-width: none;
+    gap: 0.25rem;
     padding: 0.42rem 0.42rem calc(0.42rem + env(safe-area-inset-bottom, 0px));
     border-radius: 20px;
     background: var(--bg-glass-strong);
@@ -327,13 +345,18 @@ async function handleLogout(): Promise<void> {
     box-shadow: 0 18px 40px rgba(0, 0, 0, 0.55);
   }
 
+  .mobile-dock::-webkit-scrollbar {
+    display: none;
+  }
+
   .dock-link {
-    min-width: 0;
+    flex: 1 0 58px;
+    min-width: 58px;
     display: flex;
     flex-direction: column;
     align-items: center;
     gap: 0.18rem;
-    padding: 0.38rem 0.15rem;
+    padding: 0.38rem 0.2rem;
     font-size: 0.65rem;
     font-weight: 600;
     color: var(--text-secondary);

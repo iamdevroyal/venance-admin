@@ -35,7 +35,18 @@ async function handleSubmit(): Promise<void> {
 <template>
   <div class="auth-wrap">
     <div class="auth-brand">
-      <span class="auth-logo">V</span>
+      <svg class="brand-mark" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+        <rect width="64" height="64" rx="16" fill="#0B131B" />
+        <rect x="2" y="2" width="60" height="60" rx="14" stroke="#1E3448" stroke-width="2" />
+        <path
+          d="M18 19L32 47L46 19"
+          stroke="#10B981"
+          stroke-width="5.5"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        />
+        <circle cx="32" cy="19" r="3.5" fill="#F59E0B" />
+      </svg>
       <span style="font-weight: 800; font-size: 1.08rem;">Venance Admin</span>
     </div>
 
@@ -114,16 +125,9 @@ async function handleSubmit(): Promise<void> {
   margin-bottom: 1rem;
 }
 
-.auth-logo {
+.brand-mark {
   width: 34px;
   height: 34px;
-  border-radius: 10px;
-  background: linear-gradient(135deg, #10b981, #22d3ee);
-  color: #03150e;
-  font-weight: 800;
-  display: grid;
-  place-items: center;
-  font-size: 1.05rem;
 }
 
 .pin-row {

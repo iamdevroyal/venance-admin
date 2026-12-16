@@ -187,8 +187,8 @@ onMounted(loadAll);
         <h2 class="section-title" style="display: flex; align-items: center; gap: 0.45rem;">
           <Users :size="18" color="#22d3ee" /> Customer Directory
         </h2>
-        <form style="display: flex; gap: 0.4rem;" @submit.prevent="loadAll">
-          <input v-model="userSearch" class="input" placeholder="Search phone or email..." />
+        <form style="display: flex; gap: 0.4rem; flex-wrap: wrap; width: 100%; max-width: 340px;" @submit.prevent="loadAll">
+          <input v-model="userSearch" class="input" placeholder="Search phone or email..." style="flex: 1 1 180px; min-width: 0;" />
           <button type="submit" class="btn btn-secondary btn-sm">Search</button>
         </form>
       </div>

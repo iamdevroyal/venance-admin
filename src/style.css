@@ -413,6 +413,15 @@ td {
     padding: 0.55rem 0.5rem;
     font-size: 0.8rem;
   }
+
+  .row-between > form {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .row-between > .btn {
+    width: 100%;
+  }
 }
 
 .skeleton {
