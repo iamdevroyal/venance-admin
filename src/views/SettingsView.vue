@@ -38,6 +38,7 @@ interface RuntimeInfo {
 const TAB_DEFS = [
   { id: 'all', label: 'All' },
   { id: 'custody', label: 'Custody & Escrow' },
+  { id: 'p2p', label: 'P2P Marketplace' },
   { id: 'verychain', label: 'VeryChain & RPC' },
   { id: 'auth', label: 'Auth, OTP & Termii' },
   { id: 'payments', label: 'Payments & Paystack' },
