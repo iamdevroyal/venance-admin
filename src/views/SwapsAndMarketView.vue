@@ -35,6 +35,19 @@ interface MarketTradeRow {
   executed_at: string;
 }
 
+interface GlobalPriceReference {
+  very_usd_micros: number;
+  usd_ngn_kobo: number;
+  reference_kobo_per_very: number;
+  band_mode: 'collar' | 'fixed_peg' | 'off';
+  collar_bps: number;
+  min_allowed_kobo: number | null;
+  max_allowed_kobo: number | null;
+  very_source: 'veryscan_live' | 'admin_usd_peg';
+  fx_source: 'admin_manual_fx' | 'open_er_api' | 'cached_fx';
+  fx_updated_at: string | null;
+}
+
 const auth = useStaffAuthStore();
 const loading = ref(true);
 const busy = ref(false);
@@ -45,6 +58,7 @@ const config = ref<SwapConfig | null>(null);
 const configReason = ref('');
 const sources = ref<LiquiditySourceRow[]>([]);
 const reconcileSummary = ref<Record<string, unknown> | null>(null);
+const oracleRef = ref<GlobalPriceReference | null>(null);
 
 const trades = ref<MarketTradeRow[]>([]);
 const tradeFilter = ref<'all' | 'true' | 'false'>('all');
@@ -77,13 +91,17 @@ async function loadTrades(): Promise<void> {
 async function loadAll(): Promise<void> {
   errorMsg.value = '';
   try {
-    const [cfgRes, liqRes] = await Promise.all([
+    const [cfgRes, liqRes, indRes] = await Promise.all([
       canViewSwaps.value ? adminApi<{ config: SwapConfig }>('/admin/swaps/config') : Promise.resolve(null),
       canViewSwaps.value
         ? adminApi<{ sources: LiquiditySourceRow[]; reconciliation: Record<string, unknown> }>('/admin/swaps/liquidity')
         : Promise.resolve(null),
+      adminApi<{ global_reference?: GlobalPriceReference }>('/market/indicators?window=24h').catch(() => null),
       loadTrades(),
     ]);
+    if (indRes?.global_reference) {
+      oracleRef.value = indRes.global_reference;
+    }
     if (cfgRes) config.value = cfgRes.config;
     if (liqRes) {
       sources.value = liqRes.sources ?? [];
@@ -219,6 +237,33 @@ onMounted(loadAll);
     </div>
 
     <template v-else>
+      <section v-if="oracleRef" class="glass-card stack" style="gap: 0.5rem;">
+        <div class="row-between" style="flex-wrap: wrap; gap: 0.5rem;">
+          <h2 class="section-title">Global VERY/USD &amp; FX Price Oracle</h2>
+          <span class="pill pill-cyan">
+            Mode: {{ oracleRef.band_mode }} (±{{ (oracleRef.collar_bps / 100).toFixed(0) }}%)
+          </span>
+        </div>
+        <div class="grid-3 small">
+          <div class="row-card">
+            <div class="muted">VERY / USD ({{ oracleRef.very_source }})</div>
+            <strong class="mono">${{ (oracleRef.very_usd_micros / 1_000_000).toFixed(4) }}</strong>
+          </div>
+          <div class="row-card">
+            <div class="muted">USD / NGN ({{ oracleRef.fx_source }})</div>
+            <strong class="mono">{{ formatKoboToNgn(oracleRef.usd_ngn_kobo) }}</strong>
+          </div>
+          <div class="row-card">
+            <div class="muted">Global NGN Ref &amp; P2P Band</div>
+            <strong class="mono">{{ formatKoboToNgn(oracleRef.reference_kobo_per_very) }}</strong>
+            <span v-if="oracleRef.min_allowed_kobo && oracleRef.max_allowed_kobo" class="muted">
+              ({{ formatKoboToNgn(oracleRef.min_allowed_kobo) }} – {{ formatKoboToNgn(oracleRef.max_allowed_kobo) }})
+            </span>
+          </div>
+        </div>
+        <div class="small muted">Edit USD anchor, collar width, and VeryScan/FX overrides in Settings → P2P Marketplace.</div>
+      </section>
+
       <section v-if="config" class="glass-card stack">
         <h2 class="section-title">Instant Swap Parameters</h2>
         <form class="stack" @submit.prevent="saveConfig">
