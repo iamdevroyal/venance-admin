@@ -292,7 +292,7 @@ onMounted(async () => {
           <select v-model="userStatusFilter" class="select" style="flex: 1 1 130px; min-width: 0;" @change="usersPage = 1; loadUsers()">
             <option value="">All statuses</option>
             <option value="active">active</option>
-            <option value="pending_verification">pending_verification</option>
+            <option value="pending">pending</option>
             <option value="restricted">restricted</option>
             <option value="suspended">suspended</option>
             <option value="closed">closed</option>
@@ -312,7 +312,7 @@ onMounted(async () => {
         <div v-if="canEditUserStatus" style="display: flex; gap: 0.45rem; flex-wrap: wrap;">
           <select v-model="userNextStatus[u.id]" class="select" style="flex: 1 1 150px;">
             <option value="active">active</option>
-            <option value="pending_verification">pending_verification</option>
+            <option value="pending">pending</option>
             <option value="restricted">restricted</option>
             <option value="suspended">suspended</option>
             <option value="closed">closed</option>

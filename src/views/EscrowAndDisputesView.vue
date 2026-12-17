@@ -23,6 +23,10 @@ interface ReleaseRow {
   net_amount_wei: string;
   status: string;
   requires_dual_approval: boolean;
+  initiated_by_type?: string;
+  initiated_by_id?: number | null;
+  approved_by_staff_id?: number | null;
+  approved_by?: { id: number; name: string; email: string } | null;
   tx_hash: string | null;
   order?: { reference: string; status: string } | null;
 }
@@ -35,6 +39,11 @@ interface RefundRow {
   status: string;
   reason: string;
   requires_dual_approval: boolean;
+  initiated_by_staff_id?: number | null;
+  approved_by_staff_id?: number | null;
+  initiated_by?: { id: number; name: string; email: string } | null;
+  approved_by?: { id: number; name: string; email: string } | null;
+  tx_hash: string | null;
   order?: { reference: string } | null;
 }
 
@@ -78,14 +87,27 @@ const dispLastPage = ref(1);
 const reconcileSummary = ref<Record<string, unknown> | null>(null);
 const resolveNotes = ref<Record<number, string>>({});
 const disputeNotes = ref<Record<number, string>>({});
+const manualReleaseTx = ref<Record<number, string>>({});
+const manualReleaseNotes = ref<Record<number, string>>({});
+const manualRefundTx = ref<Record<number, string>>({});
+const manualRefundNotes = ref<Record<number, string>>({});
 
 const canViewExceptions = computed(() => auth.hasRole(['finance_operator', 'dispute_officer', 'compliance_officer', 'admin', 'super_admin']));
 const canViewTransfers = computed(() => auth.hasRole(['finance_operator', 'dispute_officer', 'risk_officer', 'admin', 'super_admin']));
 const canViewDisputes = computed(() => auth.hasRole(['dispute_officer', 'support_agent', 'compliance_officer', 'admin', 'super_admin']));
 const canReconcile = computed(() => auth.hasRole(['finance_operator', 'risk_officer', 'admin', 'super_admin']));
 const canApprove = computed(() => auth.hasRole(['finance_operator', 'admin', 'super_admin']));
+const canManualSettle = computed(() => auth.hasRole(['finance_operator', 'admin', 'super_admin']));
 const canRefund = computed(() => auth.hasRole(['dispute_officer', 'finance_operator', 'admin', 'super_admin']));
 const canEscalateDispute = computed(() => auth.hasRole(['dispute_officer', 'admin', 'super_admin']));
+
+function needsDualApproval(status: string): boolean {
+  return status === 'approval_required' || status === 'pending_approval';
+}
+
+function canManualSettleStatus(status: string): boolean {
+  return ['awaiting_manual_payout', 'failed', 'pending'].includes(status);
+}
 
 async function loadAll(): Promise<void> {
   errorMsg.value = '';
@@ -193,6 +215,29 @@ async function approveRelease(releaseId: number): Promise<void> {
   }
 }
 
+async function manualSettleRelease(releaseId: number): Promise<void> {
+  errorMsg.value = '';
+  successMsg.value = '';
+  busy.value = true;
+  try {
+    await adminApi(`/admin/escrow/releases/${releaseId}/manual-settle`, {
+      method: 'POST',
+      body: {
+        tx_hash: (manualReleaseTx.value[releaseId] || '').trim(),
+        notes: (manualReleaseNotes.value[releaseId] || 'Operator-signed VeryChain release payout').trim(),
+      },
+    });
+    manualReleaseTx.value[releaseId] = '';
+    manualReleaseNotes.value[releaseId] = '';
+    successMsg.value = `Escrow release #${releaseId} verified & confirmed on VeryChain.`;
+    await loadAll();
+  } catch (err) {
+    errorMsg.value = err instanceof ApiError ? err.firstDetail() : 'Manual release verification failed.';
+  } finally {
+    busy.value = false;
+  }
+}
+
 async function approveRefund(refundId: number): Promise<void> {
   errorMsg.value = '';
   busy.value = true;
@@ -202,6 +247,29 @@ async function approveRefund(refundId: number): Promise<void> {
     await loadAll();
   } catch (err) {
     errorMsg.value = err instanceof ApiError ? err.firstDetail() : 'Refund approval failed.';
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function manualSettleRefund(refundId: number): Promise<void> {
+  errorMsg.value = '';
+  successMsg.value = '';
+  busy.value = true;
+  try {
+    await adminApi(`/admin/escrow/refunds/${refundId}/manual-settle`, {
+      method: 'POST',
+      body: {
+        tx_hash: (manualRefundTx.value[refundId] || '').trim(),
+        notes: (manualRefundNotes.value[refundId] || 'Operator-signed VeryChain refund payout').trim(),
+      },
+    });
+    manualRefundTx.value[refundId] = '';
+    manualRefundNotes.value[refundId] = '';
+    successMsg.value = `Escrow refund #${refundId} verified & confirmed on VeryChain.`;
+    await loadAll();
+  } catch (err) {
+    errorMsg.value = err instanceof ApiError ? err.firstDetail() : 'Manual refund verification failed.';
   } finally {
     busy.value = false;
   }
@@ -287,20 +355,38 @@ onMounted(loadAll);
         <section class="glass-card stack">
           <h2 class="section-title">Escrow Releases ({{ releases.length }})</h2>
           <div v-if="releases.length === 0" class="small muted">No escrow releases queued.</div>
-          <div v-for="r in releases" :key="r.id" class="row-card row-between">
-            <div>
-              <div class="mono">Release #{{ r.id }} • {{ r.order?.reference ?? `Order #${r.order_id}` }}</div>
-              <div class="small muted mono">{{ formatWeiToVery(r.net_amount_wei) }} VERY • {{ r.status }}</div>
+          <div v-for="r in releases" :key="r.id" class="row-card stack" style="gap: 0.45rem;">
+            <div class="row-between">
+              <div>
+                <div class="mono">Release #{{ r.id }} • {{ r.order?.reference ?? `Order #${r.order_id}` }}</div>
+                <div class="small muted mono">{{ formatWeiToVery(r.net_amount_wei) }} VERY ({{ r.net_amount_wei }} wei)</div>
+              </div>
+              <div style="display: flex; gap: 0.35rem; flex-wrap: wrap;">
+                <span v-if="r.requires_dual_approval" class="pill pill-amber">Dual Approval</span>
+                <span class="pill" :class="r.status === 'confirmed' ? 'pill-emerald' : needsDualApproval(r.status) ? 'pill-rose' : 'pill-cyan'">
+                  {{ r.status }}
+                </span>
+              </div>
             </div>
-            <button
-              v-if="r.status === 'pending_approval' && canApprove"
-              type="button"
-              class="btn btn-primary btn-sm"
-              :disabled="busy"
-              @click="approveRelease(r.id)"
+            <div class="small muted mono" style="overflow-wrap: anywhere;">
+              To: {{ r.destination_address }}
+              <template v-if="r.approved_by"> • Approved by: {{ r.approved_by.name }}</template>
+              <template v-if="r.tx_hash"> • tx: {{ r.tx_hash }}</template>
+            </div>
+            <div v-if="needsDualApproval(r.status) && canApprove" style="display: flex; gap: 0.45rem; flex-wrap: wrap;">
+              <button type="button" class="btn btn-primary btn-sm" :disabled="busy" @click="approveRelease(r.id)">
+                Approve Dual-Control Release
+              </button>
+            </div>
+            <form
+              v-else-if="canManualSettleStatus(r.status) && canManualSettle"
+              style="display: flex; gap: 0.45rem; flex-wrap: wrap;"
+              @submit.prevent="manualSettleRelease(r.id)"
             >
-              Approve
-            </button>
+              <input v-model="manualReleaseTx[r.id]" class="input mono" placeholder="0x... signed payout tx hash" required style="flex: 2 1 200px;" />
+              <input v-model="manualReleaseNotes[r.id]" class="input" placeholder="Operator note (min 5 chars)" minlength="5" required style="flex: 1 1 160px;" />
+              <button type="submit" class="btn btn-primary btn-sm" :disabled="busy">Verify &amp; Settle</button>
+            </form>
           </div>
           <div v-if="relLastPage > 1" class="row-between small muted">
             <span>Page {{ relPage }} of {{ relLastPage }}</span>
@@ -314,20 +400,47 @@ onMounted(loadAll);
         <section class="glass-card stack">
           <h2 class="section-title">Escrow Refunds ({{ refunds.length }})</h2>
           <div v-if="refunds.length === 0" class="small muted">No escrow refunds queued.</div>
-          <div v-for="rf in refunds" :key="rf.id" class="row-card row-between">
-            <div>
-              <div class="mono">Refund #{{ rf.id }} • {{ rf.order?.reference ?? `Order #${rf.order_id}` }}</div>
-              <div class="small muted mono">{{ formatWeiToVery(rf.amount_wei) }} VERY • {{ rf.status }}</div>
+          <div v-for="rf in refunds" :key="rf.id" class="row-card stack" style="gap: 0.45rem;">
+            <div class="row-between">
+              <div>
+                <div class="mono">Refund #{{ rf.id }} • {{ rf.order?.reference ?? `Order #${rf.order_id}` }}</div>
+                <div class="small muted mono">{{ formatWeiToVery(rf.amount_wei) }} VERY ({{ rf.amount_wei }} wei)</div>
+              </div>
+              <div style="display: flex; gap: 0.35rem; flex-wrap: wrap;">
+                <span v-if="rf.requires_dual_approval" class="pill pill-amber">Dual Approval</span>
+                <span class="pill" :class="rf.status === 'confirmed' ? 'pill-emerald' : needsDualApproval(rf.status) ? 'pill-rose' : 'pill-cyan'">
+                  {{ rf.status }}
+                </span>
+              </div>
             </div>
-            <button
-              v-if="rf.status === 'pending_approval' && canApprove"
-              type="button"
-              class="btn btn-primary btn-sm"
-              :disabled="busy"
-              @click="approveRefund(rf.id)"
+            <div class="small muted mono" style="overflow-wrap: anywhere;">
+              To: {{ rf.destination_address }}
+              <template v-if="rf.initiated_by"> • Initiated: {{ rf.initiated_by.name }}</template>
+              <template v-if="rf.approved_by"> • Approved: {{ rf.approved_by.name }}</template>
+              <template v-if="rf.tx_hash"> • tx: {{ rf.tx_hash }}</template>
+            </div>
+            <div
+              v-if="needsDualApproval(rf.status) && canApprove"
+              style="display: flex; gap: 0.45rem; flex-wrap: wrap; align-items: center;"
             >
-              Approve
-            </button>
+              <button
+                type="button"
+                class="btn btn-primary btn-sm"
+                :disabled="busy || rf.initiated_by_staff_id === auth.staff?.id"
+                @click="approveRefund(rf.id)"
+              >
+                {{ rf.initiated_by_staff_id === auth.staff?.id ? 'Needs Second Staff Officer' : 'Approve Dual-Control Refund' }}
+              </button>
+            </div>
+            <form
+              v-else-if="canManualSettleStatus(rf.status) && canManualSettle"
+              style="display: flex; gap: 0.45rem; flex-wrap: wrap;"
+              @submit.prevent="manualSettleRefund(rf.id)"
+            >
+              <input v-model="manualRefundTx[rf.id]" class="input mono" placeholder="0x... signed refund tx hash" required style="flex: 2 1 200px;" />
+              <input v-model="manualRefundNotes[rf.id]" class="input" placeholder="Operator note (min 5 chars)" minlength="5" required style="flex: 1 1 160px;" />
+              <button type="submit" class="btn btn-primary btn-sm" :disabled="busy">Verify &amp; Settle</button>
+            </form>
           </div>
           <div v-if="refLastPage > 1" class="row-between small muted">
             <span>Page {{ refPage }} of {{ refLastPage }}</span>

@@ -20,6 +20,7 @@ interface StoreProductRow {
   provider_product_code: string;
   category: 'airtime' | 'data' | 'gift_card' | 'digital';
   name: string;
+  description: string | null;
   denomination_type: 'fixed' | 'range';
   min_amount_kobo: number;
   max_amount_kobo: number;
@@ -59,8 +60,14 @@ const prodProvider = ref<'sandbox' | 'vtpass' | 'reloadly'>('sandbox');
 const prodProviderCode = ref('');
 const prodCategory = ref<'airtime' | 'data' | 'gift_card' | 'digital'>('airtime');
 const prodName = ref('');
+const prodDescription = ref('');
+const prodDenomType = ref<'range' | 'fixed'>('range');
 const prodMinKobo = ref(10000);
 const prodMaxKobo = ref(5000000);
+const prodFixedKobo = ref<number | null>(null);
+const prodAcceptsVery = ref(true);
+const prodAcceptsNgn = ref(true);
+const prodIsActive = ref(true);
 
 const orders = ref<StoreOrderRow[]>([]);
 const ordersPage = ref(1);
@@ -108,8 +115,14 @@ function editProduct(p: StoreProductRow): void {
   prodProviderCode.value = p.provider_product_code;
   prodCategory.value = p.category;
   prodName.value = p.name;
+  prodDescription.value = p.description ?? '';
+  prodDenomType.value = p.denomination_type;
   prodMinKobo.value = p.min_amount_kobo;
   prodMaxKobo.value = p.max_amount_kobo;
+  prodFixedKobo.value = p.fixed_amount_kobo;
+  prodAcceptsVery.value = p.accepts_very;
+  prodAcceptsNgn.value = p.accepts_ngn;
+  prodIsActive.value = p.is_active;
 }
 
 async function saveConfig(): Promise<void> {
@@ -175,17 +188,25 @@ async function upsertProduct(): Promise<void> {
         provider_product_code: prodProviderCode.value.trim(),
         category: prodCategory.value,
         name: prodName.value.trim(),
-        denomination_type: 'range',
+        description: prodDescription.value.trim() || null,
+        denomination_type: prodDenomType.value,
         min_amount_kobo: prodMinKobo.value,
         max_amount_kobo: prodMaxKobo.value,
-        accepts_very: true,
-        accepts_ngn: true,
-        is_active: true,
+        fixed_amount_kobo: prodDenomType.value === 'fixed' ? (prodFixedKobo.value ?? prodMinKobo.value) : null,
+        accepts_very: prodAcceptsVery.value,
+        accepts_ngn: prodAcceptsNgn.value,
+        is_active: prodIsActive.value,
       },
     });
     prodCode.value = '';
     prodName.value = '';
     prodProviderCode.value = '';
+    prodDescription.value = '';
+    prodDenomType.value = 'range';
+    prodFixedKobo.value = null;
+    prodAcceptsVery.value = true;
+    prodAcceptsNgn.value = true;
+    prodIsActive.value = true;
     successMsg.value = 'Store product saved.';
     await loadAll();
   } catch (err) {
@@ -330,22 +351,56 @@ onMounted(loadAll);
             <button v-if="canEditConfig" type="button" class="btn btn-secondary btn-sm" @click="editProduct(p)">Edit</button>
           </div>
         </div>
-        <form v-if="canEditConfig" class="grid-3" @submit.prevent="upsertProduct">
-          <input v-model="prodCode" class="input mono" placeholder="Code (e.g. mtn-airtime-ng)" required />
-          <input v-model="prodName" class="input" placeholder="Display name" required />
-          <input v-model="prodProviderCode" class="input mono" placeholder="Provider SKU" required />
-          <select v-model="prodProvider" class="select">
-            <option value="sandbox">sandbox</option>
-            <option value="vtpass">vtpass</option>
-            <option value="reloadly">reloadly</option>
-          </select>
-          <select v-model="prodCategory" class="select">
-            <option value="airtime">airtime</option>
-            <option value="data">data</option>
-            <option value="gift_card">gift_card</option>
-            <option value="digital">digital</option>
-          </select>
-          <button type="submit" class="btn btn-primary btn-sm" :disabled="busy">Save Product</button>
+        <form v-if="canEditConfig" class="stack" @submit.prevent="upsertProduct">
+          <div class="grid-3">
+            <input v-model="prodCode" class="input mono" placeholder="Code (e.g. mtn-airtime-ng)" required />
+            <input v-model="prodName" class="input" placeholder="Display name" required />
+            <input v-model="prodProviderCode" class="input mono" placeholder="Provider SKU" required />
+          </div>
+          <div class="grid-4">
+            <select v-model="prodProvider" class="select">
+              <option value="sandbox">sandbox</option>
+              <option value="vtpass">vtpass</option>
+              <option value="reloadly">reloadly</option>
+            </select>
+            <select v-model="prodCategory" class="select">
+              <option value="airtime">airtime</option>
+              <option value="data">data</option>
+              <option value="gift_card">gift_card</option>
+              <option value="digital">digital</option>
+            </select>
+            <select v-model="prodDenomType" class="select">
+              <option value="range">range</option>
+              <option value="fixed">fixed</option>
+            </select>
+            <input v-model="prodDescription" class="input" placeholder="Short description (optional)" />
+          </div>
+          <div class="grid-3">
+            <div class="field">
+              <label>Min Amount (kobo)</label>
+              <input v-model.number="prodMinKobo" type="number" min="100" class="input mono" required />
+            </div>
+            <div class="field">
+              <label>Max Amount (kobo)</label>
+              <input v-model.number="prodMaxKobo" type="number" min="100" class="input mono" required />
+            </div>
+            <div v-if="prodDenomType === 'fixed'" class="field">
+              <label>Fixed Amount (kobo)</label>
+              <input v-model.number="prodFixedKobo" type="number" min="100" class="input mono" required />
+            </div>
+          </div>
+          <div style="display: flex; gap: 1rem; flex-wrap: wrap; align-items: center;">
+            <label class="small muted" style="display: flex; gap: 0.4rem; align-items: center;">
+              <input v-model="prodAcceptsNgn" type="checkbox" /> Accepts NGN
+            </label>
+            <label class="small muted" style="display: flex; gap: 0.4rem; align-items: center;">
+              <input v-model="prodAcceptsVery" type="checkbox" /> Accepts VERY
+            </label>
+            <label class="small muted" style="display: flex; gap: 0.4rem; align-items: center;">
+              <input v-model="prodIsActive" type="checkbox" /> Active in Store
+            </label>
+            <button type="submit" class="btn btn-primary btn-sm" :disabled="busy">Save Product</button>
+          </div>
         </form>
       </section>
 
@@ -355,9 +410,11 @@ onMounted(loadAll);
           <select v-model="orderStatusFilter" class="select" style="max-width: 210px;" @change="ordersPage = 1; loadOrders()">
             <option value="">All statuses</option>
             <option value="payment_pending">payment_pending</option>
+            <option value="paid">paid</option>
             <option value="processing">processing</option>
             <option value="fulfilled">fulfilled</option>
             <option value="failed">failed</option>
+            <option value="refund_pending">refund_pending</option>
             <option value="refunded">refunded</option>
           </select>
         </div>
